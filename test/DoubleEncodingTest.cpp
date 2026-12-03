@@ -1,5 +1,5 @@
 #include "DoubleAnalysis.h"
-#include "DoubleEncoding.h"
+#include "au/DoubleEncoding.h"
 
 #include <gmock/gmock.h>
 

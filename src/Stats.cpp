@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -154,6 +155,51 @@ void dictStats(const Dictionary::Dict &dictionary,
               << byFreq[i].second << '\n';
 }
 
+/** How the doubles in a stream were actually stored, by marker. */
+struct DoubleEncodingStats {
+  struct Count { size_t count = 0; size_t bytes = 0; };
+  Count raw, repeat, backref, zero;
+  std::array<Count, doubleenc::SCALE_IN_MARKER_LIMIT + 1> decimal{};
+
+  void add(char marker, size_t bytes) {
+    Count *c = nullptr;
+    switch (marker) {
+      case marker::Double:        c = &raw; break;
+      case marker::DoubleRepeat:  c = &repeat; break;
+      case marker::DoubleBackref: c = &backref; break;
+      case marker::DoubleZero:    c = &zero; break;
+      default:
+        c = &decimal[static_cast<size_t>(marker - marker::DoubleDecimal)];
+    }
+    c->count++;
+    c->bytes += bytes;
+  }
+
+  void dumpStats(size_t totalDoubles, size_t totalBytes) const {
+    auto line = [&](const std::string &label, const Count &c) {
+      printf("        %-22s %12s (%3zu%%) %8s (%3zu%% of stream)\n",
+             label.c_str(),
+             commafy(c.count).c_str(), percent(c.count, totalDoubles),
+             prettyBytes(c.bytes).c_str(), percent(c.bytes, totalBytes));
+    };
+    std::cout << "       By encoding:\n";
+    line("raw", raw);
+    Count decimalTotal;
+    for (auto &d : decimal) {
+      decimalTotal.count += d.count;
+      decimalTotal.bytes += d.bytes;
+    }
+    // a version 1 stream only ever has raw doubles; no need to list the rest
+    if (raw.count == totalDoubles) return;
+    line("repeat of previous", repeat);
+    line("back-reference", backref);
+    line("zero", zero);
+    line("decimal", decimalTotal);
+    for (size_t k = 0; k < decimal.size(); k++)
+      if (decimal[k].count) line("  scale " + std::to_string(k), decimal[k]);
+  }
+};
+
 struct StatsValueHandler : public NoopValueHandler {
   /** Keys and values arrive through the same callbacks, so counting them is
    * the only way to tell which key a double sits under. Also lets us spot runs
@@ -179,6 +225,8 @@ struct StatsValueHandler : public NoopValueHandler {
   bool capturingKey = false;
   size_t doubles = 0;
   size_t doubleBytes = 0;
+  DoubleEncodingStats doubleEncodings;
+  char lastDoubleEncoding = marker::Double;
   size_t timestamps = 0;
   size_t timestampBytes = 0;
   size_t bools = 0;
@@ -256,16 +304,22 @@ struct StatsValueHandler : public NoopValueHandler {
     if (analyzeDoubles) advance();
   }
 
+  /// Called by the ValueParser just before onDouble().
+  void onDoubleEncoding(char marker) { lastDoubleEncoding = marker; }
+
   void onDouble(size_t pos, double value) override {
+    const size_t bytes = source_->pos() - pos;
     doubles++;
-    doubleBytes += source_->pos() - pos;
+    doubleBytes += bytes;
+    doubleEncodings.add(lastDoubleEncoding, bytes);
+    lastDoubleEncoding = marker::Double;
     if (!analyzeDoubles) return;
     auto &c = context.back();
     const bool inRun =
         c.kind == Context::Kind::Array && c.prevWasDouble;
     const size_t runLength = inRun ? c.doubleRun + 1 : 1;
     doubleAnalysis.onDouble(enclosingKey(), value, inRun, runLength,
-                            c.prevDoubleBits);
+                            c.prevDoubleBits, bytes);
     uint64_t bits;
     memcpy(&bits, &value, sizeof(bits));
     advance(true, bits);
@@ -335,7 +389,9 @@ struct StatsValueHandler : public NoopValueHandler {
         << "  Values:\n"
         << "     Doubles: " << commafy(doubles) << '\n'
         << "       Total bytes: " << prettyBytes(doubleBytes)
-        << " (" << percent(doubleBytes, totalBytes) << "% of stream)\n"
+        << " (" << percent(doubleBytes, totalBytes) << "% of stream)\n";
+    if (doubles) doubleEncodings.dumpStats(doubles, totalBytes);
+    std::cout
         << "     Timestamps: " << commafy(timestamps) << '\n'
         << "       Total bytes: " << prettyBytes(timestampBytes)
         << " (" << percent(timestampBytes, totalBytes) << "% of stream)\n"
@@ -465,6 +521,22 @@ public:
     if (truncated)
       std::cout << "  NOTE: input ended mid-stream; figures below cover only"
                    " the part that was read.\n";
+    // a stream can be a concatenation, so in principle every header can
+    // declare a different version
+    std::map<uint64_t, size_t> versions;
+    for (const auto &h : handler.headers) versions[h.version]++;
+    std::cout << "  Format version" << (versions.size() == 1 ? "" : "s")
+              << ":";
+    if (versions.empty()) std::cout << " none (no header seen)";
+    bool first = true;
+    for (auto &[version, count] : versions) {
+      std::cout << (first ? " " : ", ") << version;
+      if (versions.size() > 1)
+        std::cout << " (" << commafy(count) << " header"
+                  << (count == 1 ? "" : "s") << ")";
+      first = false;
+    }
+    std::cout << '\n';
     std::cout << "  Headers seen:\n";
 
     for (const auto &h : handler.headers) {

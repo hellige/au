@@ -67,9 +67,16 @@ TEST(AuMagicSource, DetectsHeaderAndRestoresPosition) {
 }
 
 TEST(AuMagicSource, DetectsUnsupportedVersion) {
+  auto v3 = headerWithVersionByte('\x63');
+  BufferByteSource source(v3);
+  EXPECT_TRUE(isAuFile(source));
+}
+
+TEST(AuMagicSource, ReadsVersion2) {
   auto v2 = headerWithVersionByte('\x62');
   BufferByteSource source(v2);
-  EXPECT_TRUE(isAuFile(source));
+  NoopRecordHandler handler;
+  EXPECT_NO_THROW(RecordParser(source, handler).parseStream());
 }
 
 TEST(AuMagicSource, RejectsJson) {
@@ -93,14 +100,14 @@ TEST(AuMagicSource, RejectsEmptySource) {
 }
 
 TEST(AuMagicSource, ReportsUnsupportedVersionRatherThanDenyingItIsAuAtAll) {
-  auto v2 = headerWithVersionByte('\x62');
-  BufferByteSource source(v2);
+  auto v3 = headerWithVersionByte('\x63');
+  BufferByteSource source(v3);
   NoopRecordHandler handler;
   try {
     RecordParser(source, handler).parseStream();
     FAIL() << "expected an unsupported version to be rejected";
   } catch (const bad_version &e) {
-    EXPECT_NE(std::string::npos, std::string(e.what()).find("got 2"));
+    EXPECT_NE(std::string::npos, std::string(e.what()).find("got 3"));
   }
 }
 

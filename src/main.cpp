@@ -12,8 +12,12 @@ namespace {
 
 int version(int, char **) {
   std::cout << "au version " << au::AU_VERSION
-            << " (encodes/decodes format version "
-            << au::FormatVersion1::AU_FORMAT_VERSION << ")" << std::endl;
+            << " (encodes format version "
+            << au::FormatVersion2::AU_FORMAT_VERSION << ", or "
+            << au::FormatVersion1::AU_FORMAT_VERSION
+            << " with enc --no-compact-doubles; decodes versions "
+            << au::FormatVersion1::AU_FORMAT_VERSION << "-"
+            << au::MAX_SUPPORTED_FORMAT_VERSION << ")" << std::endl;
   return 0;
 }
 

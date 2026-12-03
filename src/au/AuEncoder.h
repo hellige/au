@@ -1,6 +1,7 @@
 #pragma once
 
 #include "au/AuCommon.h"
+#include "au/DoubleEncoding.h"
 #include "au/ParseError.h"
 
 #include <algorithm>
@@ -265,6 +266,41 @@ public:
 class AuWriter {
   AuVectorBuffer &msgBuf_;
   AuStringIntern &stringIntern_;
+  /// Non-null when writing format version 2 compact doubles.
+  doubleenc::DoubleEncoderState *doubles_;
+
+  void rawDouble(double d) {
+    static_assert(sizeof(d) == 8);
+    msgBuf_.put(marker::Double);
+    auto *dPtr = reinterpret_cast<char *>(&d);
+    msgBuf_.write(dPtr, sizeof(d));
+  }
+
+  void compactDouble(double d) {
+    using doubleenc::WireEncoding;
+    auto &state = *doubles_;
+    const auto enc = doubleenc::chooseWire(d, state.history, state.index);
+    switch (enc.kind) {
+      case WireEncoding::Repeat:
+        msgBuf_.put(marker::DoubleRepeat);
+        break;
+      case WireEncoding::Backref:
+        msgBuf_.put(marker::DoubleBackref);
+        valueInt(enc.distance);
+        break;
+      case WireEncoding::Zero:
+        msgBuf_.put(marker::DoubleZero);
+        break;
+      case WireEncoding::Decimal:
+        msgBuf_.put(static_cast<char>(marker::DoubleDecimal + enc.scale));
+        valueInt(doubleenc::zigzag(enc.significand));
+        break;
+      case WireEncoding::Raw:
+        rawDouble(d);
+        break;
+    }
+    state.push(doubleenc::bitsOf(d));
+  }
 
   void encodeString(const std::string_view sv) {
     static constexpr size_t MaxInlineStringSize = 31;
@@ -316,8 +352,11 @@ class AuWriter {
   };
 
 public:
+  /** Writes doubles raw, as format version 1 does. Compact doubles need
+   * per-record state that only AuEncoder can manage, so it uses the private
+   * constructor below. */
   AuWriter(AuVectorBuffer &buf, AuStringIntern &stringIntern)
-      : msgBuf_(buf), stringIntern_(stringIntern) {}
+      : AuWriter(buf, stringIntern, nullptr) {}
   virtual ~AuWriter() = default;
 
   class KeyValSink {
@@ -463,10 +502,8 @@ public:
   AuWriter &value(T f,
                   typename std::enable_if<std::is_floating_point<T>::value>::type * = nullptr) {
     double d = static_cast<double>(f);
-    static_assert(sizeof(d) == 8);
-    msgBuf_.put(marker::Double);
-    auto *dPtr = reinterpret_cast<char *>(&d);
-    msgBuf_.write(dPtr, sizeof(d));
+    if (doubles_) compactDouble(d);
+    else rawDouble(d);
     return *this;
   }
 
@@ -504,6 +541,10 @@ public:
 
 protected:
   friend AuEncoder;
+  AuWriter(AuVectorBuffer &buf, AuStringIntern &stringIntern,
+           doubleenc::DoubleEncoderState *doubles)
+      : msgBuf_(buf), stringIntern_(stringIntern), doubles_(doubles) {}
+
   void raw(char c) {
     msgBuf_.put(c);
   }
@@ -658,9 +699,17 @@ public:
     return static_cast<uint32_t>(backref);
   }
 
+  /** How doubles are written. Compact, the default, is smaller (much smaller
+   * for double-heavy data) and writes format version 2, which au builds older
+   * than this one can't read. Raw writes format version 1, for compatibility
+   * with those, or to save the small encoding cost when streaming huge
+   * numbers of doubles. */
+  enum class Doubles { Raw, Compact };
+
 private:
-  static constexpr uint32_t AU_FORMAT_VERSION
-      = FormatVersion1::AU_FORMAT_VERSION;
+  uint32_t formatVersion_;
+  bool compactDoubles_;
+  doubleenc::DoubleEncoderState doubles_;
   AuStringIntern stringIntern_;
   AuVectorBuffer dictBuf_;
   AuVectorBuffer buf_;
@@ -763,8 +812,13 @@ public:
             size_t purgeThreshold,
             size_t reindexInterval,
             AuStringIntern::Config stringInternConfig,
-            size_t backrefThreshold = DEFAULT_BACKREF_THRESHOLD)
-      : stringIntern_(stringInternConfig),
+            size_t backrefThreshold = DEFAULT_BACKREF_THRESHOLD,
+            Doubles doubles = Doubles::Compact)
+      : formatVersion_(doubles == Doubles::Compact
+                       ? FormatVersion2::AU_FORMAT_VERSION
+                       : FormatVersion1::AU_FORMAT_VERSION),
+        compactDoubles_(doubles == Doubles::Compact),
+        stringIntern_(stringInternConfig),
         backref_(0), lastDictSize_(0), records_(0),
         purgeInterval_(purgeInterval),
         purgeThreshold_(purgeThreshold),
@@ -778,7 +832,7 @@ public:
     af.raw('H');
     af.raw('A');
     af.raw('U');
-    af.value(AU_FORMAT_VERSION);
+    af.value(formatVersion_);
     af.value(metadata, false);
     af.term();
     clearDictionary();
@@ -804,7 +858,9 @@ public:
   template<typename F, typename W>
   ssize_t encode(F &&f, W &&write) {
     ssize_t result = 0;
-    AuWriter writer(buf_, stringIntern_);
+    doubles_.clear();
+    AuWriter writer(buf_, stringIntern_,
+                    compactDoubles_ ? &doubles_ : nullptr);
     f(writer);
     if (buf_.tellp() != 0) {
       writer.term();
@@ -842,7 +898,7 @@ private:
     auto sor = dictBuf_.tellp();
     AuWriter af(dictBuf_, stringIntern_);
     af.raw('C');
-    af.value(AU_FORMAT_VERSION);
+    af.value(formatVersion_);
     af.term();
     backref_ = dictBuf_.tellp() - sor;
   }

@@ -2,6 +2,7 @@
 
 #include "au/AuCommon.h"
 #include "au/AuByteSource.h"
+#include "au/DoubleEncoding.h"
 #include "au/Handlers.h"
 #include "au/ParseError.h"
 
@@ -16,6 +17,7 @@
 #include <utility>
 #include <cstddef>
 #include <chrono>
+#include <type_traits>
 #include <variant>
 
 // TODO add position/expectation info to all error messages
@@ -45,6 +47,7 @@ public:
 class BaseParser {
 protected:
   static constexpr int AU_FORMAT_VERSION = FormatVersion1::AU_FORMAT_VERSION;
+  static constexpr int MAX_FORMAT_VERSION = MAX_SUPPORTED_FORMAT_VERSION;
 
   AuByteSource &source_;
 
@@ -112,9 +115,10 @@ protected:
     // dispatch to one of several value parsers. i think that would currently
     // do the right thing for tail as well as for other use sites.
 
-    if (version != AU_FORMAT_VERSION) {
+    if (version < AU_FORMAT_VERSION || version > MAX_FORMAT_VERSION) {
       throw bad_version(AU_STR("Bad format version: expected "
-                               << AU_FORMAT_VERSION << ", got " << version));
+                               << AU_FORMAT_VERSION << "-"
+                               << MAX_FORMAT_VERSION << ", got " << version));
     }
     return version;
   }
@@ -170,6 +174,9 @@ class ValueParser : BaseParser {
   // to put it back to 8192 by default and reduce it only for asan builds...
   static inline constexpr size_t MaxDepth = 2048;
   mutable size_t depth{0};
+  /// Doubles decoded so far in the current value record, for the compact
+  /// double back-references. Reset at the start of every top-level value.
+  mutable doubleenc::DoubleHistory doubles_;
   struct DepthRaii {
     const ValueParser &parent;
     explicit DepthRaii(const ValueParser &vp) : parent(vp) {
@@ -185,6 +192,7 @@ public:
       : BaseParser(source), handler_(handler) {}
 
   void value() const {
+    if (depth == 0) doubles_.clear();
     size_t sov = source_.pos();
     auto c = source_.next();
     if (c.isEof())
@@ -247,7 +255,16 @@ public:
         break;
       }
       case marker::Double:
-        handler_.onDouble(sov, readDouble());
+        onDouble(sov, readDouble(), c.charValue());
+        break;
+      case marker::DoubleRepeat:
+        onDouble(sov, doubleBack(0), c.charValue());
+        break;
+      case marker::DoubleBackref:
+        onDouble(sov, doubleBack(readVarint()), c.charValue());
+        break;
+      case marker::DoubleZero:
+        onDouble(sov, 0.0, c.charValue());
         break;
       case marker::Timestamp:
         handler_.onTime(sov, readTime());
@@ -265,11 +282,48 @@ public:
         parseObject();
         break;
       default:
+        if (c.charValue() >= marker::DoubleDecimal
+            && c.charValue() <= marker::DoubleDecimalLast) {
+          const auto scale =
+              static_cast<unsigned>(c.charValue() - marker::DoubleDecimal);
+          const auto significand = doubleenc::unzigzag(readVarint());
+          // the encoder only writes significands below 2^53, where the
+          // conversion is exact. anything else wasn't written by us.
+          if (significand >= static_cast<int64_t>(doubleenc::TWO53)
+              || significand <= -static_cast<int64_t>(doubleenc::TWO53))
+            AU_THROW("Decimal double significand out of range: "
+                     << significand);
+          onDouble(sov, doubleenc::reconstructDecimal(scale, significand),
+                   c.charValue());
+          break;
+        }
         AU_THROW("Unexpected character at start of value: " << c);
     }
   }
 
 private:
+  /** Handlers that care how a double was stored (au stats) can define
+   * onDoubleEncoding(char marker), which is called just before onDouble with
+   * the marker byte the double was encoded with. Others pay nothing. */
+  void onDouble(size_t sov, double d, char encoding) const {
+    doubles_.push(doubleenc::bitsOf(d));
+    if constexpr (requires(std::remove_reference_t<Handler> &h) {
+                    h.onDoubleEncoding(encoding);
+                  })
+      handler_.onDoubleEncoding(encoding);
+    handler_.onDouble(sov, d);
+  }
+
+  double doubleBack(uint64_t back) const {
+    if (back >= doubles_.available())
+      AU_THROW("Double back-reference " << back << " out of range, only "
+               << doubles_.available() << " available");
+    const uint64_t bits = doubles_.back(back);
+    double d;
+    std::memcpy(&d, &bits, sizeof(d));
+    return d;
+  }
+
   void key() const {
     size_t sov = source_.pos();
     auto c = source_.next();
@@ -383,8 +437,14 @@ public:
 private:
   struct HeaderHandler : NoopRecordHandler {
     bool headerSeen = false;
-    void onHeader(uint64_t, const std::string &) override {
+    size_t pos = 0;
+    uint64_t version = 0;
+    std::string metadata;
+    void onRecordStart(size_t absPos) override { pos = absPos; }
+    void onHeader(uint64_t v, const std::string &m) override {
       headerSeen = true;
+      version = v;
+      metadata = m;
     }
   };
 
@@ -404,6 +464,11 @@ private:
     }
     if (!hh.headerSeen)
       AU_THROW("This file doesn't appear to start with an au header record");
+    // the header was consumed checking it, so pass it on to the real handler
+    // as though it had been parsed normally; otherwise it would never see the
+    // first header, and so never learn the file's format version.
+    handler_.onRecordStart(hh.pos);
+    handler_.onHeader(hh.version, hh.metadata);
   }
 };
 

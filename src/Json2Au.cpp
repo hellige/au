@@ -142,7 +142,8 @@ public:
 ssize_t encodeFile(const std::string &inFName,
                    std::ostream &out,
                    size_t maxEntries,
-                   bool quiet) {
+                   bool quiet,
+                   AuEncoder::Doubles doubles) {
   FILE *inF;
 
   if (inFName == "-") {
@@ -158,7 +159,8 @@ ssize_t encodeFile(const std::string &inFName,
   auto metadata = AU_STR("Encoded from json file "
                           << (inFName == "-" ? "<stdin>" : inFName )
                           << " by au");
-  AuEncoder au(metadata, 250'000, 100);
+  AuEncoder au(metadata, 250'000, 100, 500'000, AuStringIntern::Config{},
+               AuEncoder::DEFAULT_BACKREF_THRESHOLD, doubles);
 
   char readBuffer[65536];
   FileReadStream in(inF, readBuffer, sizeof(readBuffer));
@@ -229,6 +231,11 @@ void usage() {
     << "  -h --help           show usage and exit\n"
     << "  -o --output <path>  output to file\n"
     << "  -q --quiet          do not print encoding statistics to stderr\n"
+    << "     --no-compact-doubles\n"
+    << "                      store doubles as raw 8-byte values, writing\n"
+    << "                      format version 1 so that au builds which predate\n"
+    << "                      compact doubles can read the output. Larger, and\n"
+    << "                      only slightly faster to encode.\n"
     << "  -c --count <count>  stop after encoding <count> records.\n";
 }
 
@@ -243,6 +250,8 @@ int json2au(int argc, const char * const *argv) {
       "c", "count", "count", false, std::numeric_limits<size_t>::max(),
       "size_t", tclap.cmd());
   TCLAP::SwitchArg quiet("q", "quiet", "quiet", tclap.cmd(), false);
+  TCLAP::SwitchArg noCompactDoubles("", "no-compact-doubles",
+                                    "no compact doubles", tclap.cmd(), false);
   TCLAP::UnlabeledMultiArg<std::string> fileNames(
       "fileNames", "", false, "filename", tclap.cmd());
 
@@ -270,7 +279,10 @@ int json2au(int argc, const char * const *argv) {
   std::ostream out(outBuf);
 
   for (const auto &f : inputFiles) {
-    auto result = encodeFile(f, out, maxEntries, quiet.isSet());
+    auto result = encodeFile(f, out, maxEntries, quiet.isSet(),
+                             noCompactDoubles.isSet()
+                                 ? AuEncoder::Doubles::Raw
+                                 : AuEncoder::Doubles::Compact);
     if (result < 0) break;
     maxEntries -= static_cast<size_t>(result);
   }

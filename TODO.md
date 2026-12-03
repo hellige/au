@@ -2,8 +2,8 @@
 
  - Improve docs, especially for the command-line tool.
  - Detect non-json, non-au files, at least simple cases.
- - Compressed encoding of doubles: measured, and not worth doing. See
-   "Compressed doubles" below.
+ - Compressed encoding of doubles: done, as format version 2, which is now
+   the default. See "Compressed doubles" below.
  - The json parser in the encoder chokes on `nan` rather than `NaN`, but there
    isn't any kind of error. Why? Note it's worse than that: `au enc` on a
    document containing `NaN` writes a *malformed* record (an object start with
@@ -51,6 +51,56 @@
    at least one value)...
 
 ### Compressed doubles
+
+Implemented as format version 2, which `AuEncoder` writes by default
+(`AuEncoder::Doubles::Compact`), and so do `au enc`, `au cat -e` and
+`au grep -e`. `au enc --no-compact-doubles` (`AuEncoder::Doubles::Raw`)
+writes version 1 for readers that predate it. `au zindex` files hold no
+doubles and stay at version 1. Readers accept versions 1 and 2. It uses the
+free marker bytes 0x10-0x1f:
+
+| marker      | meaning                                                  |
+|-------------|----------------------------------------------------------|
+| 0x10        | same bits as the previous double in this value record    |
+| 0x11 varint | same bits as the double `n` back in this value record    |
+| 0x12        | +0.0                                                     |
+| 0x13+k      | zigzag varint significand / 10^k, k = 0..10              |
+| 0x1e, 0x1f  | reserved; one is intended for raw binary data            |
+
+Everything else, including -0.0, NaN, Inf and full-precision values, stays
+as raw `Double` (0x03). Decimals are verified bit-exact before they're used.
+The back-reference window is 256 doubles, and history resets with each value
+record. Float32 was left out: it covered 0.2% of values, which isn't worth a
+marker.
+
+Motivating corpus: a 9.3GB, 10M-record feature log of 8-decimal-place values
+(~78 doubles per record, 90% of the v1 stream):
+
+|                            | json   | au v1  | au v2  |
+|----------------------------|--------|--------|--------|
+| full file                  | 9.32GB | 7.85GB | 3.10GB |
+| first 1M records           | 925MB  | 782MB  | 306MB  |
+| first 1M records, gzip     | 156MB  | 198MB  | 90MB   |
+| first 1M records, zstd -3  | 78MB   | 85MB   | 47MB   |
+
+Encoding costs about 19ns per double: +27% CPU on that double-heavy file, and
+within noise on typical audit logs (a Lynx-apollo-ge audit, 3% doubles: 17.9s
+either way for 1M records, 1.2% smaller; Heimdall and Hydronium audits, ~no
+doubles: no difference). Decoding speed is unchanged. Scale 8 is
+50% of the values here, which is why the scale range in the marker goes to
+10 rather than 7 as first proposed below. It stops at 10, not 12, to leave two
+markers free: scales 11 and 12 were 88 of 3.0M doubles in an Apollo audit, so
+storing those raw costs nothing measurable.
+
+`au stats` reports every format version seen (a concatenated file can mix
+them) and breaks doubles down by how they're actually stored. `--doubles`
+measures projections against the stored size, and includes a projection of
+the version 2 encoding itself, which on a version 2 file should equal what is
+stored. Its json adds `bytesActual` and `bytesCompact`, and `bytesToday`
+still means the raw size, so older output still aggregates.
+
+The original measurement, which concluded this wasn't worth doing for our
+own logs, follows.
 
 Doubles are stored as a marker plus 8 raw bytes. Compressing them was measured
 against a large input corpus (~2000 files, 300GB compressed, 1.40TB of au data)

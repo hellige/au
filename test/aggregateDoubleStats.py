@@ -11,6 +11,11 @@ combined picture of a whole corpus:
 
 Pass --by-file to also get a per-file summary line, which is useful for
 spotting applications whose files behave differently from the rest.
+
+Files may be of either format version. Savings are measured against what the
+doubles actually take in each file ("bytesActual"); json from au builds that
+predate it lacks that field, and only read format version 1, so the raw size
+("bytesToday") stands in for it.
 """
 
 import json
@@ -19,7 +24,7 @@ from collections import defaultdict
 
 SCALARS = [
     "streamBytes", "records", "recordsWithDoubles", "doubles",
-    "bytesToday", "bytesTierA", "bytesTierAB", "bytesTierABC",
+    "bytesToday", "bytesActual", "bytesCompact", "bytesTierA", "bytesTierAB", "bytesTierABC",
     "zero", "negZero", "nonFinite", "float32", "raw", "decimalNotWorthIt",
     "repeatOfPrevious", "repeatOfEarlier", "repeatBeyondWindow",
     "doublesInRuns", "xorPairsRecord", "xorPairsArray",
@@ -58,6 +63,8 @@ def main():
         except json.JSONDecodeError:
             skipped += 1
             continue
+        # older output: every double was raw, and there was no compact form
+        d.setdefault("bytesActual", d.get("bytesToday", 0))
         files.append(d)
         for name in SCALARS:
             totals[name] += d.get(name, 0)
@@ -81,6 +88,9 @@ def main():
     n = totals["doubles"]
     stream = totals["streamBytes"]
     today = totals["bytesToday"]
+    actual = totals["bytesActual"]
+    # only meaningful when every file reported it
+    have_compact = all("bytesCompact" in d for d in files)
 
     print(f"Files:            {len(files):,}")
     print(f"Stream bytes:     {stream:,}")
@@ -92,16 +102,24 @@ def main():
         print("\nNo doubles in this corpus. Nothing to compress.")
         return 0
 
-    print(f"Bytes in doubles: {today:,} ({pct(today, stream):.1f}% of stream)")
+    print(f"Bytes in doubles: {actual:,} as stored"
+          f" ({pct(actual, stream):.1f}% of stream),"
+          f" {today:,} if raw")
     print()
-    print("Projected savings, as a fraction of the whole stream:")
-    for label, key in (("(a)     per-value tiers", "bytesTierA"),
-                       ("(a+b)   + record repeats", "bytesTierAB"),
-                       ("(a+b+c) + xor delta", "bytesTierABC")):
-        saved = today - totals[key]
+    print("Projected size, against what is stored, as a fraction of the"
+          " whole stream:")
+    rows = [("raw (format version 1)", "bytesToday")]
+    if have_compact:
+        rows.append(("compact (format version 2)", "bytesCompact"))
+    rows += [("(a)     per-value tiers", "bytesTierA"),
+             ("(a+b)   + record repeats", "bytesTierAB"),
+             ("(a+b+c) + xor delta", "bytesTierABC")]
+    for label, key in rows:
+        saved = actual - totals[key]
+        verb = "saves" if saved >= 0 else "costs"
         print(f"  {label:26s} {totals[key]:>15,} bytes"
-              f"  saves {pct(saved, stream):5.1f}% of stream"
-              f"  ({pct(saved, today):5.1f}% of doubles)")
+              f"  {verb} {pct(abs(saved), stream):5.1f}% of stream"
+              f"  ({pct(totals[key], today):5.1f}% of raw)")
 
     print()
     print("Tier mix:")
@@ -126,7 +144,9 @@ def main():
         c = vectors["byScale"][i]
         if not c:
             continue
-        note = "" if i <= 7 else "  (needs extended form)"
+        # format version 2 has a marker for each of scales 0-10; beyond that
+        # the value is stored raw
+        note = "" if i <= 10 else "  (stored raw)"
         print(f"  scale {i:<3d} {c:>14,}  {pct(c, n):5.1f}%{note}")
 
     print()
@@ -188,7 +208,8 @@ def main():
         for d in sorted(files, key=lambda x: -x.get("doubles", 0)):
             if not d.get("doubles"):
                 continue
-            saved = d["bytesToday"] - d["bytesTierABC"]
+            target = d.get("bytesCompact", d["bytesTierABC"])
+            saved = d["bytesActual"] - target
             print(f"  {pct(saved, d['streamBytes']):5.1f}% of stream"
                   f"  {d['doubles']:>12,} doubles  {d['file']}")
 

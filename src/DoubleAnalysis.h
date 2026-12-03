@@ -1,6 +1,6 @@
 #pragma once
 
-#include "DoubleEncoding.h"
+#include "au/DoubleEncoding.h"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +22,10 @@ namespace {
  *  (a) self-contained per-value tiers, see DoubleEncoding.h
  *  (b) record-local back-reference to an identical earlier double
  *  (c) record-local XOR against the preceding double
+ *
+ * It also projects the format version 2 encoding as actually implemented
+ * (doubleenc::chooseWire), and compares everything against the bytes the
+ * doubles really take in the file being analyzed, which may be either format.
  *
  * (b) and (c) are legal only because a value record is always decoded in its
  * entirety from its own beginning. Anything carried across records would break
@@ -53,8 +57,12 @@ private:
   std::array<size_t, 9> rawTrailingZeros_{};
   size_t decimalNotWorthIt_ = 0;  //< verifies, but wouldn't be any smaller
 
-  // projected sizes
+  // projected sizes. bytesToday_ is the raw, format version 1 size, kept
+  // under that name so older json output still aggregates.
   size_t bytesToday_ = 0, bytesA_ = 0, bytesAB_ = 0, bytesABC_ = 0;
+  size_t bytesActual_ = 0;   //< as stored in the file analyzed
+  size_t bytesCompact_ = 0;  //< as format version 2 would store them
+  doubleenc::DoubleEncoderState compactState_;
 
   // (b) record-local repeats
   size_t repeatOfPrevious_ = 0;
@@ -132,15 +140,21 @@ private:
 public:
   /** @param inRun the preceding sibling in the same array was also a double
    * @param runLength length of that run, 1 if this value isn't in one
-   * @param prevRunBits preceding double in the run, only valid when inRun */
+   * @param prevRunBits preceding double in the run, only valid when inRun
+   * @param storedBytes what the double actually took in the file */
   void onDouble(const std::string &key, double d,
-                bool inRun, size_t runLength, uint64_t prevRunBits) {
+                bool inRun, size_t runLength, uint64_t prevRunBits,
+                size_t storedBytes = doubleenc::RAW_BYTES) {
     const uint64_t bits = doubleenc::bitsOf(d);
     const auto enc = doubleenc::classify(d);
 
     total_++;
     bytesToday_ += doubleenc::RAW_BYTES;
     bytesA_ += enc.bytes;
+    bytesActual_ += storedBytes;
+    bytesCompact_ += doubleenc::wireBytes(
+        doubleenc::chooseWire(d, compactState_.history, compactState_.index));
+    compactState_.push(bits);
 
     if (enc.tier != Tier::Decimal && enc.tier != Tier::Zero
         && enc.tier != Tier::NonFinite && enc.tier != Tier::NegZero) {
@@ -247,6 +261,7 @@ public:
 
   void onRecordStart() {
     recordValues_.clear();  // keeps the capacity, so no per-record allocation
+    compactState_.clear();
     havePrev_ = false;
     prevBits_ = 0;
     recordLongestRun_ = 0;
@@ -278,21 +293,33 @@ public:
       pct(os, count, total_);
       os << '\n';
     };
+    // relative to what's actually stored, which a projection can beat or not
     auto projection = [&](const char *label, size_t bytes) {
       char buf[160];
-      snprintf(buf, sizeof(buf), "        %-26s %12zu bytes  ", label, bytes);
+      snprintf(buf, sizeof(buf), "        %-30s %12zu bytes  ", label, bytes);
       os << buf;
       pct(os, bytes, bytesToday_);
-      os << " of today, saves ";
-      pct(os, bytesToday_ - bytes, streamBytes);
+      if (bytes <= bytesActual_) {
+        os << " of raw, saves ";
+        pct(os, bytesActual_ - bytes, streamBytes);
+      } else {
+        os << " of raw, costs ";
+        pct(os, bytes - bytesActual_, streamBytes);
+      }
       os << " of stream\n";
     };
 
-    os << "     Doubles: " << total_ << ", currently "
-       << bytesToday_ << " bytes (";
-    pct(os, bytesToday_, streamBytes);
-    os << " of stream)\n";
-    os << "     Projected encoded size:\n";
+    char perDouble[32];
+    snprintf(perDouble, sizeof(perDouble), "%.2f",
+             static_cast<double>(bytesActual_) / static_cast<double>(total_));
+    os << "     Doubles: " << total_ << ", stored in " << bytesActual_
+       << " bytes (";
+    pct(os, bytesActual_, streamBytes);
+    os << " of stream, " << perDouble << " bytes each)\n";
+    os << "     Projected size, compared with what is stored:\n";
+    projection("raw (format version 1)", bytesToday_);
+    projection("compact (format version 2)", bytesCompact_);
+    os << "       Hypothetical schemes, for comparison:\n";
     projection("(a) per-value tiers", bytesA_);
     projection("(a+b) + record repeats", bytesAB_);
     projection("(a+b+c) + xor delta", bytesABC_);
@@ -424,6 +451,8 @@ public:
        << ",\"recordsWithDoubles\":" << recordsWithDoubles_
        << ",\"doubles\":" << total_
        << ",\"bytesToday\":" << bytesToday_
+       << ",\"bytesActual\":" << bytesActual_
+       << ",\"bytesCompact\":" << bytesCompact_
        << ",\"bytesTierA\":" << bytesA_
        << ",\"bytesTierAB\":" << bytesAB_
        << ",\"bytesTierABC\":" << bytesABC_

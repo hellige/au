@@ -16,6 +16,21 @@ constexpr size_t MAX_METADATA_SIZE = 16 * 1024;
 
 }
 
+/** Version 2 is version 1 plus the compact double markers below. A version 1
+ * stream never contains those bytes, so a reader of version 2 reads both, and
+ * a version 1 reader rejects a version 2 file cleanly at its header instead
+ * of choking on the first compact double. AuEncoder writes version 2 by
+ * default, and version 1 only when asked for raw doubles. */
+namespace FormatVersion2 {
+
+constexpr uint32_t AU_FORMAT_VERSION = 2;
+
+}
+
+/// Newest version this build can read; it reads every version back to 1.
+constexpr uint32_t MAX_SUPPORTED_FORMAT_VERSION =
+    FormatVersion2::AU_FORMAT_VERSION;
+
 namespace marker {
 
 enum M {
@@ -34,7 +49,15 @@ enum M {
   ArrayEnd,
   ObjectStart,
   ObjectEnd,
-  RecordEnd
+  RecordEnd,
+
+  // Compact doubles, format version 2 and up. See au/DoubleEncoding.h.
+  DoubleRepeat = 0x10,   //< same bits as the previous double in this record
+  DoubleBackref = 0x11,  //< varint distance to an earlier double in the record
+  DoubleZero = 0x12,     //< +0.0
+  DoubleDecimal = 0x13,  //< + scale; zigzag varint significand follows
+  DoubleDecimalLast = 0x1d  //< scale 10. 0x1e and 0x1f are reserved, one
+                            //< of them for raw binary data.
 };
 
 enum SmallInt : uint8_t {

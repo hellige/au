@@ -144,7 +144,11 @@ int zindexFile(const std::string &fileName,
     return 1;
   }
 
-  AuEncoder idx(AU_STR("Index of " << fileName << ", written by au"));
+  // An index holds no doubles, so compact doubles would buy nothing, while
+  // format version 1 keeps it readable by au builds that predate them.
+  AuEncoder idx(AU_STR("Index of " << fileName << ", written by au"),
+                250'000, 50, 500'000, AuStringIntern::Config{},
+                AuEncoder::DEFAULT_BACKREF_THRESHOLD, AuEncoder::Doubles::Raw);
   auto emit = [&](auto &&f) {
     idx.encode(f, [&](std::string_view dict, std::string_view val) {
       out << dict << val; // TODO error if write fails
