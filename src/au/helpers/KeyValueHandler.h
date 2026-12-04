@@ -26,9 +26,15 @@ struct KeyValueHandler : public au::NoopValueHandler {
   au::Dictionary::Dict *dict_ = nullptr;
   std::vector<char> str_;
 
+  /// The bytes of a binary value, kept distinct from a string.
+  struct Bytes {
+    std::string bytes;
+    bool operator==(const Bytes &) const = default;
+  };
+
   using ValType =
       std::variant<std::nullptr_t, uint64_t, int64_t, double, bool,
-                   std::string, time_point>;
+                   std::string, time_point, Bytes>;
   using CallbackType = std::function<void(const std::string &path, ValType v)>;
   CallbackType callback_;
 
@@ -140,6 +146,18 @@ struct KeyValueHandler : public au::NoopValueHandler {
     } else {
       callback(std::string(sv));
     }
+    incrCounter();
+  }
+
+  void onBinaryStart(size_t, size_t len) override {
+    str_.clear();
+    str_.reserve(len);
+  }
+  void onBinaryFragment(std::string_view frag) override {
+    str_.insert(str_.end(), frag.data(), frag.data() + frag.size());
+  }
+  void onBinaryEnd() override {
+    callback(Bytes{std::string(str_.data(), str_.size())});
     incrCounter();
   }
 };

@@ -30,6 +30,11 @@ struct NoopValueHandler {
                              [[maybe_unused]] size_t length) {}
   virtual void onStringEnd() {}
   virtual void onStringFragment([[maybe_unused]] std::string_view fragment) {}
+  /// Binary values arrive like strings: start, any number of fragments, end.
+  virtual void onBinaryStart([[maybe_unused]] size_t sov,
+                             [[maybe_unused]] size_t length) {}
+  virtual void onBinaryFragment([[maybe_unused]] std::string_view fragment) {}
+  virtual void onBinaryEnd() {}
 };
 
 struct NoopRecordHandler {

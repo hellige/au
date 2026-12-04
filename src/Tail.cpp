@@ -1,4 +1,5 @@
 #include "main.h"
+#include "BinaryFormat.h"
 #include "JsonOutputHandler.h"
 #include "Tail.h"
 #include "TclapHelper.h"
@@ -16,7 +17,10 @@ void usage(const char *cmd) {
       << "  -h --help           show usage and exit\n"
       << "  -f --follow         output appended data as the file grows\n"
       << "  -b --bytes <n>      start <n> bytes from end of file (default 5k)\n"
-      << "  -x --index <path>   use gzip index in <path>\n";
+      << "  -x --index <path>   use gzip index in <path>\n"
+      << "     --binary <fmt>   how to render binary values in json: base64\n"
+      << "                      (default), hex, or escaped (printable ascii as\n"
+      << "                      is, \\\\ for a backslash, \\\\xNN for other bytes)\n";
 }
 
 int tailCmd(int argc, const char *const *argv, bool compressed) {
@@ -30,11 +34,15 @@ int tailCmd(int argc, const char *const *argv, bool compressed) {
       "path", "", true, "path", "", tclap.cmd());
   TCLAP::ValueArg<std::string> index(
       "x", "index", "index", false, "", "string", tclap.cmd());
+  TCLAP::ValueArg<std::string> binary(
+      "", "binary", "binary", false, "base64", "format", tclap.cmd());
 
   if (!tclap.parse(argc, argv)) return 1;
+  auto binaryFormat = parseBinaryFormatArg(binary.getValue());
+  if (!binaryFormat) return 1;
 
   Dictionary dictionary;
-  JsonOutputHandler jsonHandler;
+  JsonOutputHandler jsonHandler(*binaryFormat);
 
   if (fileName.getValue().empty() || fileName.getValue() == "-") {
     std::cerr << "Tailing stdin not supported\n";

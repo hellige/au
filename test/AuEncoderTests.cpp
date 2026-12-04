@@ -644,8 +644,8 @@ TEST(AuCompactDoubles, AnalysisProjectionMatchesTheEncoder) {
 
 namespace au {
 
-/** Scales 0-10 have markers; 0x1e and 0x1f are reserved, so anything needing
- * scale 11 or 12 must go raw rather than spill into them. */
+/** Scales 0-10 have markers; 0x1e is binary and 0x1f reserved, so anything
+ * needing scale 11 or 12 must go raw rather than spill into them. */
 TEST(AuCompactDoubles, ScalesAboveTenAreStoredRaw) {
   const double scale10 = 1.2345678901;     // 12345678901e-10
   const double scale11 = 0.12345678901;    // 12345678901e-11
@@ -670,14 +670,11 @@ TEST(AuCompactDoubles, ScalesAboveTenAreStoredRaw) {
   EXPECT_EQ(allBits({{scale10, scale11, scale12}}), decodeDoubles(storage));
 }
 
-TEST(AuCompactDoubles, ReservedMarkersAreRejected) {
-  for (char m : {'\x1e', '\x1f'}) {
-    const std::string value{m, 0};
-    DoubleCollector handler;
-    BufferByteSource source(value.data(), value.size());
-    EXPECT_THROW(ValueParser(source, handler).value(), parse_error)
-        << "for marker " << int(m);
-  }
+TEST(AuCompactDoubles, ReservedMarkerIsRejected) {
+  const std::string value{'\x1f', 0};
+  DoubleCollector handler;
+  BufferByteSource source(value.data(), value.size());
+  EXPECT_THROW(ValueParser(source, handler).value(), parse_error);
 }
 
 }

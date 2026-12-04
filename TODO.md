@@ -4,6 +4,14 @@
  - Detect non-json, non-au files, at least simple cases.
  - Compressed encoding of doubles: done, as format version 2, which is now
    the default. See "Compressed doubles" below.
+ - Binary values: done, also in format version 2 (marker 0x1e). `au::Binary`
+   in C++; decoded to json as base64 by default, or with `--binary hex` or
+   `--binary escaped`. Grep patterns don't match them yet: what should a
+   pattern match against, the raw bytes or one of the renderings?
+ - Before release: strings are decoded to json as if each byte were a Latin-1
+   character, so non-ASCII UTF-8 text is mangled (`café` comes back as
+   `caf\u00C3\u00A9`). Decode as UTF-8, and decide what to do with strings
+   that aren't valid UTF-8.
  - The json parser in the encoder chokes on `nan` rather than `NaN`, but there
    isn't any kind of error. Why? Note it's worse than that: `au enc` on a
    document containing `NaN` writes a *malformed* record (an object start with
@@ -65,7 +73,8 @@ free marker bytes 0x10-0x1f:
 | 0x11 varint | same bits as the double `n` back in this value record    |
 | 0x12        | +0.0                                                     |
 | 0x13+k      | zigzag varint significand / 10^k, k = 0..10              |
-| 0x1e, 0x1f  | reserved; one is intended for raw binary data            |
+| 0x1e varint | binary value: that many raw bytes follow                 |
+| 0x1f        | reserved                                                 |
 
 Everything else, including -0.0, NaN, Inf and full-precision values, stays
 as raw `Double` (0x03). Decimals are verified bit-exact before they're used.
@@ -89,7 +98,7 @@ either way for 1M records, 1.2% smaller; Heimdall and Hydronium audits, ~no
 doubles: no difference). Decoding speed is unchanged. Scale 8 is
 50% of the values here, which is why the scale range in the marker goes to
 10 rather than 7 as first proposed below. It stops at 10, not 12, to leave two
-markers free: scales 11 and 12 were 88 of 3.0M doubles in an Apollo audit, so
+markers free (one is now binary values, the other reserved): scales 11 and 12 were 88 of 3.0M doubles in an Apollo audit, so
 storing those raw costs nothing measurable.
 
 `au stats` reports every format version seen (a concatenated file can mix

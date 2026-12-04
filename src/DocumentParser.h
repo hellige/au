@@ -1,6 +1,7 @@
 #pragma once
 
 #include "au/AuDecoder.h"
+#include "BinaryFormat.h"
 #include "Dictionary.h"
 #include "AuRecordHandler.h"
 
@@ -63,6 +64,22 @@ class DocumentParser {
       count.back()++;
     }
     void onStringFragment(std::string_view frag) {
+      str.insert(str.end(), frag.data(), frag.data() + frag.size());
+    }
+
+    /// As for au cat, binary becomes a base64 string.
+    void onBinaryStart(size_t, size_t len) {
+      str.clear();
+      str.reserve(len);
+    }
+    void onBinaryEnd() {
+      auto b64 = formatBinary(std::string_view(str.data(), str.size()),
+                              BinaryFormat::Base64);
+      doc->String(
+          b64.data(), static_cast<rapidjson::SizeType>(b64.size()), true);
+      count.back()++;
+    }
+    void onBinaryFragment(std::string_view frag) {
       str.insert(str.end(), frag.data(), frag.data() + frag.size());
     }
   };

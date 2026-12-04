@@ -1,5 +1,6 @@
 #include "main.h"
 #include "AuOutputHandler.h"
+#include "BinaryFormat.h"
 #include "JsonOutputHandler.h"
 #include "GrepHandler.h"
 #include "NumericPattern.h"
@@ -82,7 +83,8 @@ int grepFile(Pattern &pattern,
              bool encodeOutput,
              bool asciiLog,
              bool compressed,
-             const std::optional<std::string> &indexFile) {
+             const std::optional<std::string> &indexFile,
+             BinaryFormat binaryFormat) {
   auto source = detectSource(fileName, indexFile, compressed);
 
   if (asciiLog) {
@@ -99,7 +101,7 @@ int grepFile(Pattern &pattern,
                  << (fileName == "-" ? "<stdin>" : fileName)));
       return AuGrepper(pattern, *source, handler).doGrep();
     } else {
-      JsonOutputHandler handler;
+      JsonOutputHandler handler(binaryFormat);
       return AuGrepper(pattern, *source, handler).doGrep();
     }
   } else { // assume file is json
@@ -162,6 +164,10 @@ void usage(const char *cmd) {
       << "  -r --no-regex       explicitly disable regex matching for all arguments,\n"
       << "                      even if they look like /.../\n"
       << "  -x --index <path>   use gzip index in <path> (only for zgrep)\n"
+      << "     --binary <fmt>   how to render binary values in json: base64\n"
+      << "                      (default), hex, or escaped (printable ascii as\n"
+      << "                      is, \\\\ for a backslash, \\\\xNN for other bytes).\n"
+      << "                      Patterns never match binary values.\n"
       << "\n"
       << "  Timestamps may be specified without a date (e.g., 18:45:00.123), in which \n"
       << "  case the first few records of the stream will be scanned for timestamp matches.\n"
@@ -218,6 +224,8 @@ int grepCmd(int argc, const char *const *argv, bool compressed) {
       "F", "follow-context", "follow-context", tclap.cmd());
   TCLAP::SwitchArg asciiLog("l", "ascii-log", "ascii-log", tclap.cmd());
   TCLAP::SwitchArg encode("e", "encode", "encode", tclap.cmd());
+  TCLAP::ValueArg<std::string> binary(
+      "", "binary", "binary", false, "base64", "format", tclap.cmd());
   TCLAP::SwitchArg count("c", "count", "count", tclap.cmd());
   TCLAP::SwitchArg matchAtom("a", "atom", "atom", tclap.cmd());
   TCLAP::SwitchArg matchInt("i", "integer", "integer", tclap.cmd());
@@ -232,6 +240,8 @@ int grepCmd(int argc, const char *const *argv, bool compressed) {
       "path", "", false, "path", tclap.cmd());
 
   if (!tclap.parse(argc, argv)) return 1;
+  auto binaryFormat = parseBinaryFormatArg(binary.getValue());
+  if (!binaryFormat) return 1;
 
   {
     auto n = 0;
@@ -366,12 +376,12 @@ int grepCmd(int argc, const char *const *argv, bool compressed) {
 
   if (fileNames.getValue().empty()) {
     return grepFile(pattern, "-", encode.isSet(), asciiLog.isSet(), compressed,
-                    indexFile);
+                    indexFile, *binaryFormat);
   } else {
     for (auto &f : fileNames) {
       auto result =
           grepFile(pattern, f, encode.isSet(), asciiLog.isSet(), compressed,
-                   indexFile);
+                   indexFile, *binaryFormat);
       if (result) return result;
     }
   }

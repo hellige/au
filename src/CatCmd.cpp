@@ -1,5 +1,6 @@
 #include "AuOutputHandler.h"
 #include "AuRecordHandler.h"
+#include "BinaryFormat.h"
 #include "Dictionary.h"
 #include "JsonOutputHandler.h"
 #include "StreamDetection.h"
@@ -17,8 +18,11 @@ void usage(const char *cmd) {
       << " Decodes au to json. Reads stdin if no files specified. Writes to\n"
       << " stdout. Any <path> may be \"-\" for stdin.\n"
       << "\n"
-      << "  -h --help        show usage and exit\n"
-      << "  -e --encode      output au-encoded records rather than json\n";
+      << "  -h --help          show usage and exit\n"
+      << "  -e --encode        output au-encoded records rather than json\n"
+      << "     --binary <fmt>  how to render binary values in json: base64\n"
+      << "                     (default), hex, or escaped (printable ascii as\n"
+      << "                     is, \\\\ for a backslash, \\\\xNN for other bytes)\n";
 }
 
 template<typename H>
@@ -36,14 +40,15 @@ int doCat(const std::string &fileName, H &handler, bool compressed) {
   return 0;
 }
 
-int catFile(const std::string &fileName, bool encodeOutput, bool compressed) {
+int catFile(const std::string &fileName, bool encodeOutput, bool compressed,
+            BinaryFormat binaryFormat) {
   if (encodeOutput) {
     AuOutputHandler handler(
         AU_STR("Re-encoded by au from original au file "
                 << (fileName == "-" ? "<stdin>" : fileName)));
     return doCat(fileName, handler, compressed);
   } else {
-    JsonOutputHandler handler;
+    JsonOutputHandler handler(binaryFormat);
     return doCat(fileName, handler, compressed);
   }
 }
@@ -55,14 +60,18 @@ int catCmd(int argc, const char * const *argv, bool compressed) {
       "path", "", false, "path", tclap.cmd());
 
   TCLAP::SwitchArg encode("e", "encode", "encode", tclap.cmd());
+  TCLAP::ValueArg<std::string> binary(
+      "", "binary", "binary", false, "base64", "format", tclap.cmd());
 
   if (!tclap.parse(argc, argv)) return 1;
+  auto binaryFormat = parseBinaryFormatArg(binary.getValue());
+  if (!binaryFormat) return 1;
 
   std::vector<std::string> inputFiles{"-"};
   if (fileNames.isSet()) inputFiles = fileNames.getValue();
 
   for (const auto &f : inputFiles) {
-    auto result = catFile(f, encode.isSet(), compressed);
+    auto result = catFile(f, encode.isSet(), compressed, *binaryFormat);
     if (result) return result;
   }
 

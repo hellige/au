@@ -169,6 +169,27 @@ will recognize strings that happen to be representable as timestamps and encode
 them as such.
 
 
+### Binary values
+
+Strings are for text. If you have arbitrary bytes to log, write them with
+`au::Binary`, which stores them as a distinct binary type:
+
+    writer.map("payload", au::Binary(data, len));
+
+When decoding to json, which has no binary type, `au cat`, `au grep` and
+`au tail` render binary values as strings, base64 encoded by default. Use
+`--binary hex` for hex, or `--binary escaped` to keep printable ASCII readable
+and write each other byte as `\xNN`, with backslash itself written as `\\`
+so that the result is unambiguous. (The json shows each of those backslashes
+doubled again, since json escapes backslashes too: one stray byte comes out as
+`"\\xa3"`.) Either way, a rendered binary value can't be told apart from a
+string that happens to look the same. `au grep` patterns never match binary
+values.
+
+Binary values are part of format version 2, so older versions of `au` can't
+read files that contain them.
+
+
 ## Rolling your own decoder
 
 Start with an `AuByteSource`. Use the provided `BufferByteSource` if you have an
@@ -179,6 +200,10 @@ specialized needs.
 In the `src/au/Handlers.h` file you will find a `NoopRecordHandler` and a
 `NoopValueHandler` that you can inherit from and override the pieces you're
 interested in.
+
+Binary values are delivered to `onBinaryStart()`, `onBinaryFragment()` and
+`onBinaryEnd()`. A handler that doesn't define those, and doesn't inherit from
+`NoopValueHandler`, gets binary values as strings instead.
 
 You'll need a value handler like the `NoopValueHandler`. Let's call this
 `MyValueHandler`.

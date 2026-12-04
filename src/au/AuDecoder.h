@@ -275,6 +275,9 @@ public:
       case marker::String:
         parseString(sov, handler_);
         break;
+      case marker::Binary:
+        parseBinary(sov);
+        break;
       case marker::ArrayStart:
         parseArray();
         break;
@@ -312,6 +315,27 @@ private:
                   })
       handler_.onDoubleEncoding(encoding);
     handler_.onDouble(sov, d);
+  }
+
+  /** A handler that predates binary values, and so has no onBinary*
+   * callbacks, gets them as strings, which is how such data was written
+   * before there was a binary type. */
+  void parseBinary(size_t sov) const {
+    if constexpr (requires(std::remove_reference_t<Handler> &h,
+                           std::string_view sv) {
+                    h.onBinaryStart(sov, size_t{});
+                    h.onBinaryFragment(sv);
+                    h.onBinaryEnd();
+                  }) {
+      const auto len = readVarint();
+      handler_.onBinaryStart(sov, len);
+      source_.readFunc(len, [&](std::string_view fragment) {
+        handler_.onBinaryFragment(fragment);
+      });
+      handler_.onBinaryEnd();
+    } else {
+      parseString(sov, handler_);
+    }
   }
 
   double doubleBack(uint64_t back) const {

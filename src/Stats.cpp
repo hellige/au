@@ -233,6 +233,8 @@ struct StatsValueHandler : public NoopValueHandler {
   size_t boolBytes = 0;
   size_t nulls = 0;
   size_t nullBytes = 0;
+  SizeHistogram binaryHist {"Binary values"};
+  size_t binaryOverhead = 0;  //< marker and length bytes
   SizeHistogram stringHist {"String values"};
   SizeHistogram dictStringHist {"Strings from dictionary"};
   VarintHistogram intValues {"Integer values"};
@@ -355,6 +357,16 @@ struct StatsValueHandler : public NoopValueHandler {
     if (capturingKey) pendingString.append(frag);
   }
 
+  void onBinaryStart(size_t pos, size_t len) override {
+    // the marker and length, plus the bytes about to be read
+    binaryHist.add(len);
+    binaryOverhead += source_->pos() - pos;
+  }
+
+  void onBinaryEnd() override {
+    if (analyzeDoubles) advance();
+  }
+
   void onStringEnd() override {
     if (!analyzeDoubles) return;
     if (capturingKey) {
@@ -406,6 +418,12 @@ struct StatsValueHandler : public NoopValueHandler {
     dictStringHist.dumpStats({});
     stringHist.dumpStats(totalBytes);
     stringLengths.dumpStats(totalBytes);
+    if (binaryHist.totalValBytes || binaryOverhead) {
+      binaryHist.dumpStats(totalBytes);
+      std::cout << "       Marker and length bytes: "
+                << prettyBytes(binaryOverhead) << " ("
+                << percent(binaryOverhead, totalBytes) << "% of stream)\n";
+    }
   }
 };
 

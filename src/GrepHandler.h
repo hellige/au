@@ -324,6 +324,14 @@ public:
     str_.insert(str_.end(), frag.data(), frag.data() + frag.size());
   }
 
+  /** Binary values aren't matched by any pattern, for now: a string pattern
+   * against raw bytes, or against one of their json renderings, would each
+   * surprise someone. They still count as a value, so that the key/value
+   * pairing of an object stays in step. */
+  void onBinaryStart(size_t, size_t) {}
+  void onBinaryFragment(std::string_view) {}
+  void onBinaryEnd() { incrCounter(); }
+
 private:
   void checkString(std::string_view sv) {
     if (isKey()) {

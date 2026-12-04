@@ -53,6 +53,16 @@ class AuOutputHandler {
     void onStringFragment(std::string_view frag) {
       str_.insert(str_.end(), frag.data(), frag.data() + frag.size());
     }
+    void onBinaryStart(size_t, size_t len) {
+      str_.clear();
+      str_.reserve(len);
+    }
+    void onBinaryEnd() {
+      writer_.value(Binary(std::string_view(str_.data(), str_.size())));
+    }
+    void onBinaryFragment(std::string_view frag) {
+      str_.insert(str_.end(), frag.data(), frag.data() + frag.size());
+    }
   };
 
 public:

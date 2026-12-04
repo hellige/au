@@ -137,6 +137,15 @@ public:
 
   void onStringFragment(std::string_view) override { checkBounds(); }
 
+  void onBinaryStart(size_t, size_t len) override {
+    if (source_.pos() + len > absEndOfValue_) {
+      THROW_RT("Binary value is too long.");
+    }
+    checkBounds();
+  }
+
+  void onBinaryFragment(std::string_view) override { checkBounds(); }
+
 private:
   void checkBounds() {
     if (source_.pos() > absEndOfValue_) {

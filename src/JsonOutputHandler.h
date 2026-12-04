@@ -1,6 +1,7 @@
 #pragma once
 
 #include "au/AuDecoder.h"
+#include "BinaryFormat.h"
 #include "Dictionary.h"
 #include "AuRecordHandler.h"
 
@@ -54,6 +55,8 @@ class JsonOutputHandler {
   OurWriter writer_;
   Dictionary::Dict *dictionary_ = nullptr;
   const bool signedOnly_;
+  BinaryFormat binaryFormat_ = BinaryFormat::Base64;
+  std::string binary_;
 
 public:
   explicit JsonOutputHandler(
@@ -63,6 +66,11 @@ public:
         writer_(buffer_),
         signedOnly_(signedOnly) {
     str_.reserve(1u << 16);
+  }
+
+  JsonOutputHandler(BinaryFormat binaryFormat, std::ostream &out = std::cout)
+      : JsonOutputHandler(out) {
+    binaryFormat_ = binaryFormat;
   }
 
   void onValue(AuByteSource &source, Dictionary::Dict &dictionary) {
@@ -158,6 +166,24 @@ public:
 
   void onStringFragment(std::string_view frag) {
     str_.insert(str_.end(), frag.data(), frag.data() + frag.size());
+  }
+
+  void onBinaryStart(size_t, size_t len) {
+    str_.clear();
+    str_.reserve(len);
+  }
+
+  void onBinaryFragment(std::string_view frag) {
+    str_.insert(str_.end(), frag.data(), frag.data() + frag.size());
+  }
+
+  /// Every BinaryFormat is plain ASCII, so the writer only has to escape
+  /// backslashes, and the result is valid json whatever the bytes were.
+  void onBinaryEnd() {
+    formatBinary(binary_, std::string_view(str_.data(), str_.size()),
+                 binaryFormat_);
+    writer_.String(binary_.data(),
+                   static_cast<rapidjson::SizeType>(binary_.size()));
   }
 
   std::string str() {

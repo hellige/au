@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -23,6 +24,26 @@
 namespace au {
 
 class AuEncoder;
+
+/** Raw bytes, to be stored as a binary value rather than a string. Use this
+ * for anything that isn't text: decoding it to json then yields a well-formed
+ * encoding of the bytes (base64 by default) instead of a garbled string.
+ * Binary values are never interned. Only the view is held, so the bytes must
+ * outlive the call to AuWriter::value(). */
+class Binary {
+  std::string_view bytes_;
+
+public:
+  Binary(const void *data, size_t len)
+      : bytes_(static_cast<const char *>(data), len) {}
+  explicit Binary(std::string_view bytes) : bytes_(bytes) {}
+  explicit Binary(std::span<const std::byte> bytes)
+      : bytes_(reinterpret_cast<const char *>(bytes.data()), bytes.size()) {}
+  explicit Binary(std::span<const unsigned char> bytes)
+      : bytes_(reinterpret_cast<const char *>(bytes.data()), bytes.size()) {}
+
+  std::string_view bytes() const { return bytes_; }
+};
 
 enum class AuIntern {
   ByFrequency,
@@ -486,6 +507,14 @@ public:
   AuWriter &value(const std::string &s) {
     return value(std::string_view(s.c_str(), s.length()));
   }
+  AuWriter &value(Binary b) {
+    const auto bytes = b.bytes();
+    msgBuf_.put(marker::Binary);
+    valueInt(bytes.size());
+    msgBuf_.write(bytes.data(), bytes.size());
+    return *this;
+  }
+
   AuWriter &value(bool b) {
     msgBuf_.put(b ? marker::True : marker::False);
     return *this;
