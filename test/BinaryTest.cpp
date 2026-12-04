@@ -129,7 +129,7 @@ TEST(BinaryFormat, Escaped) {
   EXPECT_EQ("C:\\\\path", formatBinary("C:\\path", BinaryFormat::Escaped));
 }
 
-/** The point of escaping backslashes: the four bytes `\xa3` and the single
+/** The point of escaping backslashes: the four bytes `\\xa3` and the single
  * byte 0xa3 must not come out the same. */
 TEST(BinaryFormat, EscapedIsUnambiguous) {
   EXPECT_NE(formatBinary("\\xa3", BinaryFormat::Escaped),

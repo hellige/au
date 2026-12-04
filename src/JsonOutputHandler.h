@@ -32,7 +32,7 @@ class JsonOutputHandler {
   rapidjson::StringBuffer buffer_;
   std::vector<char> str_;
   /** How the writer reads a string's bytes; the output is ASCII, so anything
-   * else becomes a \u escape. A string that's valid UTF-8 is decoded as UTF-8.
+   * else becomes a \\u escape. A string that's valid UTF-8 is decoded as UTF-8.
    * Anything else is taken a byte at a time as Latin-1 characters, which is
    * lossless, and is how every string used to be written, so arbitrary bytes
    * stored as a string come out just as they always have.

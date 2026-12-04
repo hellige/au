@@ -172,7 +172,9 @@ class ValueParser : BaseParser {
   // TODO was 8192, reduced to avoid stack overflow with clang asan. it's known
   // that clang asan has ~3x stack overhead, so if this is ok, probably best
   // to put it back to 8192 by default and reduce it only for asan builds...
+public:
   static inline constexpr size_t MaxDepth = 2048;
+private:
   mutable size_t depth{0};
   /// Doubles decoded so far in the current value record, for the compact
   /// double back-references. Reset at the start of every top-level value.
@@ -255,16 +257,10 @@ public:
         break;
       }
       case marker::Double:
-        onDouble(sov, readDouble(), c.charValue());
-        break;
       case marker::DoubleRepeat:
-        onDouble(sov, doubleBack(0), c.charValue());
-        break;
       case marker::DoubleBackref:
-        onDouble(sov, doubleBack(readVarint()), c.charValue());
-        break;
       case marker::DoubleZero:
-        onDouble(sov, 0.0, c.charValue());
+        compactDouble(sov, c.charValue());
         break;
       case marker::Timestamp:
         handler_.onTime(sov, readTime());
@@ -287,24 +283,47 @@ public:
       default:
         if (c.charValue() >= marker::DoubleDecimal
             && c.charValue() <= marker::DoubleDecimalLast) {
-          const auto scale =
-              static_cast<unsigned>(c.charValue() - marker::DoubleDecimal);
-          const auto significand = doubleenc::unzigzag(readVarint());
-          // the encoder only writes significands below 2^53, where the
-          // conversion is exact. anything else wasn't written by us.
-          if (significand >= static_cast<int64_t>(doubleenc::TWO53)
-              || significand <= -static_cast<int64_t>(doubleenc::TWO53))
-            AU_THROW("Decimal double significand out of range: "
-                     << significand);
-          onDouble(sov, doubleenc::reconstructDecimal(scale, significand),
-                   c.charValue());
+          decimalDouble(sov, c.charValue());
           break;
         }
-        AU_THROW("Unexpected character at start of value: " << c);
+        unexpectedValue(c);
     }
   }
 
 private:
+  // value() recurses once per level of nesting, and nesting is allowed to go
+  // MaxDepth deep, so its stack frame has to stay small. Anything that needs
+  // much stack of its own goes in a separate, non-inlined function. (In a
+  // clang asan debug build, inlining these took the frame from ~1000 bytes to
+  // ~1300, and overflowed the stack at MaxDepth.)
+
+  [[gnu::noinline]] void compactDouble(size_t sov, char marker) const {
+    switch (marker) {
+      case marker::Double:        onDouble(sov, readDouble(), marker); break;
+      case marker::DoubleRepeat:  onDouble(sov, doubleBack(0), marker); break;
+      case marker::DoubleBackref:
+        onDouble(sov, doubleBack(readVarint()), marker);
+        break;
+      default:                    onDouble(sov, 0.0, marker); break;
+    }
+  }
+
+  [[gnu::noinline]] void decimalDouble(size_t sov, char marker) const {
+    const auto scale = static_cast<unsigned>(marker - marker::DoubleDecimal);
+    const auto significand = doubleenc::unzigzag(readVarint());
+    // the encoder only writes significands below 2^53, where the conversion
+    // is exact. anything else wasn't written by us.
+    if (significand >= static_cast<int64_t>(doubleenc::TWO53)
+        || significand <= -static_cast<int64_t>(doubleenc::TWO53))
+      AU_THROW("Decimal double significand out of range: " << significand);
+    onDouble(sov, doubleenc::reconstructDecimal(scale, significand), marker);
+  }
+
+  [[noreturn, gnu::noinline]] static void unexpectedValue(
+      AuByteSource::Byte c) {
+    AU_THROW("Unexpected character at start of value: " << c);
+  }
+
   /** Handlers that care how a double was stored (au stats) can define
    * onDoubleEncoding(char marker), which is called just before onDouble with
    * the marker byte the double was encoded with. Others pay nothing. */
@@ -320,7 +339,7 @@ private:
   /** A handler that predates binary values, and so has no onBinary*
    * callbacks, gets them as strings, which is how such data was written
    * before there was a binary type. */
-  void parseBinary(size_t sov) const {
+  [[gnu::noinline]] void parseBinary(size_t sov) const {
     if constexpr (requires(std::remove_reference_t<Handler> &h,
                            std::string_view sv) {
                     h.onBinaryStart(sov, size_t{});

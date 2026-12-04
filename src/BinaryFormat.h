@@ -14,7 +14,7 @@ namespace au {
 enum class BinaryFormat {
   Base64,   //< RFC 4648, standard alphabet, padded
   Hex,      //< two lowercase hex digits per byte
-  Escaped   //< printable ASCII as is, backslash as \\, anything else as \xNN
+  Escaped   //< printable ASCII as is, backslash as \\\\, anything else as \\xNN
 };
 
 inline std::optional<BinaryFormat> parseBinaryFormat(std::string_view s) {
@@ -74,8 +74,9 @@ inline void appendHex(std::string &out, std::string_view bytes) {
   for (char c : bytes) appendHexByte(out, static_cast<unsigned char>(c));
 }
 
-/** Reversible: a backslash always starts either \\ or \xNN, so the bytes
- * `\xa3` (four of them) and the single byte 0xa3 come out differently. */
+/** Reversible: a backslash always starts either \\\\ or \\xNN, so the
+ * bytes `\\xa3` (four of them) and the single byte 0xa3 come out
+ * differently. */
 inline void appendEscaped(std::string &out, std::string_view bytes) {
   for (char ch : bytes) {
     const auto c = static_cast<unsigned char>(ch);
