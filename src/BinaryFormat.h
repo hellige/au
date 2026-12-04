@@ -110,6 +110,7 @@ inline void formatBinary(std::string &out, std::string_view bytes,
       out.reserve(bytes.size());
       binaryformat::appendEscaped(out, bytes);
       break;
+    default: break;  //< unreachable, every format is handled above
   }
 }
 

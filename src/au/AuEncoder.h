@@ -319,6 +319,7 @@ class AuWriter {
       case WireEncoding::Raw:
         rawDouble(d);
         break;
+      default: break;  //< unreachable, every kind is handled above
     }
     state.push(doubleenc::bitsOf(d));
   }

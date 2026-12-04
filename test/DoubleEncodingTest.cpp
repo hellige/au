@@ -36,6 +36,8 @@ static void expectExact(double d) {
     case Tier::Raw:
       // stored verbatim, so exact by definition
       break;
+    default:
+      ADD_FAILURE() << "unhandled tier";
   }
   EXPECT_LE(enc.bytes, RAW_BYTES)
       << "encoding " << d << " must never cost more than storing it raw";

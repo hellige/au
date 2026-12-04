@@ -284,6 +284,7 @@ inline unsigned wireBytes(const WireEncoding &enc) {
     case WireEncoding::Backref: return 1 + varintLen(enc.distance);
     case WireEncoding::Decimal: return 1 + varintLen(zigzag(enc.significand));
     case WireEncoding::Raw:     return RAW_BYTES;
+    default: break;  //< unreachable, every kind is handled above
   }
   return RAW_BYTES;
 }
