@@ -8,10 +8,22 @@
    in C++; decoded to json as base64 by default, or with `--binary hex` or
    `--binary escaped`. Grep patterns don't match them yet: what should a
    pattern match against, the raw bytes or one of the renderings?
- - Before release: strings are decoded to json as if each byte were a Latin-1
-   character, so non-ASCII UTF-8 text is mangled (`café` comes back as
-   `caf\u00C3\u00A9`). Decode as UTF-8, and decide what to do with strings
-   that aren't valid UTF-8.
+ - Strings decoded to json: done. Valid UTF-8 is decoded as UTF-8 and written
+   as `\u` escapes (`café` is `"caf\u00E9"`), so the output stays pure ASCII.
+   Anything that isn't valid UTF-8 is written a byte at a time as Latin-1
+   `\u00XX` escapes, exactly as every non-ASCII string used to be.
+ - Gotcha, for docs and for anyone writing byte data as strings: `au cat |
+   au enc` doesn't round-trip strings holding non-UTF-8 bytes. `au cat` writes
+   byte 0xE8 as `\u00E8`, which is U+00E8 to a json reader, and `au enc` then
+   stores that as the two UTF-8 bytes C3 A8. (Prod `hMACSignature` fields do
+   this, for instance.) Nothing on the decode side can fix it, since the json
+   can't say whether `\u00E8` meant a character or a byte. Writing such data
+   with `au::Binary` avoids the corruption: its rendering is plain ASCII, so
+   the base64 (or hex) survives intact, though it comes back as an ordinary
+   string rather than a binary value. Use `au cat -e` / `au grep -e` to copy
+   au data, which preserves every value, and its type, exactly. A related, smaller loss: `au enc` turns timestamp-shaped strings
+   back into timestamps, which `au cat` writes with all nine fractional
+   digits, so `...49.774541` comes back as `...49.774541000`.
  - The json parser in the encoder chokes on `nan` rather than `NaN`, but there
    isn't any kind of error. Why? Note it's worse than that: `au enc` on a
    document containing `NaN` writes a *malformed* record (an object start with

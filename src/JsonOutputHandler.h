@@ -1,6 +1,7 @@
 #pragma once
 
 #include "au/AuDecoder.h"
+#include "au/Utf8.h"
 #include "BinaryFormat.h"
 #include "Dictionary.h"
 #include "AuRecordHandler.h"
@@ -30,18 +31,40 @@ class JsonOutputHandler {
   std::ostream &out;
   rapidjson::StringBuffer buffer_;
   std::vector<char> str_;
-  struct RawDecode {
+  /** How the writer reads a string's bytes; the output is ASCII, so anything
+   * else becomes a \u escape. A string that's valid UTF-8 is decoded as UTF-8.
+   * Anything else is taken a byte at a time as Latin-1 characters, which is
+   * lossless, and is how every string used to be written, so arbitrary bytes
+   * stored as a string come out just as they always have.
+   *
+   * The mode is chosen per string before writing it (see writeString()). It
+   * lives here, rather than in a second writer for UTF-8, because the writer
+   * also tracks the commas and nesting of the value being written. Pure ASCII
+   * is by far the common case, and bytewise decoding is much the faster. */
+  struct SourceDecode {
     typedef char Ch;
     static constexpr bool supportUnicode = false;
+    static inline thread_local bool utf8 = false;
+
     template<typename InputStream>
     static bool Decode(InputStream &is, unsigned *codepoint) {
-      unsigned char c = static_cast<unsigned char>(is.Take());
-      *codepoint = c;
+      const auto c = static_cast<unsigned char>(is.Take());
+      if (!utf8 || c < 0x80) {
+        *codepoint = c;
+        return true;
+      }
+      // already validated, so this is a well-formed 2-4 byte sequence
+      const unsigned len = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : 2;
+      unsigned cp = c & (0x7fu >> len);
+      for (unsigned i = 1; i < len; i++)
+        cp = cp << 6 | (static_cast<unsigned char>(is.Take()) & 0x3fu);
+      *codepoint = cp;
       return true;
     }
   };
+
   struct OurWriter : rapidjson::Writer<decltype(buffer_),
-      RawDecode,
+      SourceDecode,
       rapidjson::ASCII<>> {
     template<typename... Args>
     explicit OurWriter(Args &&... args)
@@ -52,6 +75,12 @@ class JsonOutputHandler {
       for (auto c : raw) os_->Put(c);
     }
   };
+
+  void writeString(std::string_view s) {
+    SourceDecode::utf8 = !utf8::isAscii(s) && utf8::isValid(s);
+    writer_.String(s.data(), static_cast<rapidjson::SizeType>(s.size()));
+  }
+
   OurWriter writer_;
   Dictionary::Dict *dictionary_ = nullptr;
   const bool signedOnly_;
@@ -151,8 +180,7 @@ public:
   }
 
   void onDictRef(size_t, size_t idx) {
-    const auto &v = dictionary_->at(idx);
-    writer_.String(v.c_str(), static_cast<rapidjson::SizeType>(v.size()));
+    writeString(dictionary_->at(idx));
   }
 
   void onStringStart(size_t, size_t len) {
@@ -161,7 +189,7 @@ public:
   }
 
   void onStringEnd() {
-    writer_.String(str_.data(), static_cast<rapidjson::SizeType>(str_.size()));
+    writeString(std::string_view(str_.data(), str_.size()));
   }
 
   void onStringFragment(std::string_view frag) {
@@ -182,8 +210,7 @@ public:
   void onBinaryEnd() {
     formatBinary(binary_, std::string_view(str_.data(), str_.size()),
                  binaryFormat_);
-    writer_.String(binary_.data(),
-                   static_cast<rapidjson::SizeType>(binary_.size()));
+    writeString(binary_);
   }
 
   std::string str() {
