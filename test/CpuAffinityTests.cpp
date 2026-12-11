@@ -16,6 +16,23 @@ namespace au {
 
 using V = std::vector<int>;
 
+#ifdef __linux__
+namespace {
+
+std::vector<int> currentAffinityCpus() {
+  std::vector<int> result;
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+    for (int cpu = 0; cpu < CPU_SETSIZE; cpu++)
+      if (CPU_ISSET(cpu, &set)) result.push_back(cpu);
+  }
+  return result;
+}
+
+}
+#endif
+
 TEST(CpuAffinity, ParseCpuList) {
   EXPECT_EQ(parseCpuList("0"), V({0}));
   EXPECT_EQ(parseCpuList("3,1,2"), V({3, 1, 2})); // order kept
@@ -38,15 +55,15 @@ TEST(CpuAffinity, UsableCpuCount) {
   EXPECT_GE(usableCpuCount(), 1u);
   EXPECT_LE(usableCpuCount(), std::max(1u, std::thread::hardware_concurrency()));
 #ifdef __linux__
-  EXPECT_EQ(usableCpuCount(), allowedCpus().size());
+  EXPECT_EQ(usableCpuCount(), currentAffinityCpus().size());
 #endif
 }
 
 #ifdef __linux__
 TEST(CpuAffinity, PinThisThread) {
-  auto allowed = allowedCpus();
-  ASSERT_FALSE(allowed.empty());
-  auto target = allowed.back();
+  auto cpus = currentAffinityCpus();
+  ASSERT_FALSE(cpus.empty());
+  auto target = cpus.back();
   std::thread t([&] {
     pinThisThreadToCpu(target);
     cpu_set_t set;
@@ -57,8 +74,28 @@ TEST(CpuAffinity, PinThisThread) {
   });
   t.join();
   // the main thread is unaffected
-  EXPECT_EQ(allowedCpus(), allowed);
+  EXPECT_EQ(currentAffinityCpus(), cpus);
   EXPECT_THROW(pinThisThreadToCpu(CPU_SETSIZE + 1), std::runtime_error);
+}
+
+TEST(CpuAffinity, PinOutsideCurrentAffinityMask) {
+  auto cpus = currentAffinityCpus();
+  if (cpus.size() < 2) GTEST_SKIP() << "need at least 2 CPUs";
+  auto first = cpus.front();
+  auto second = cpus.back();
+  std::thread t([&] {
+    pinThisThreadToCpu(first);
+    // now `second` is outside this thread's affinity mask (just like an
+    // isolated CPU), yet pinning to it should still succeed
+    pinThisThreadToCpu(second);
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    ASSERT_EQ(sched_getaffinity(0, sizeof(set), &set), 0);
+    EXPECT_EQ(CPU_COUNT(&set), 1);
+    EXPECT_TRUE(CPU_ISSET(static_cast<size_t>(second), &set));
+  });
+  t.join();
+  EXPECT_EQ(currentAffinityCpus(), cpus);
 }
 
 TEST(CpuAffinity, CompressWithPinnedThreads) {
@@ -73,11 +110,11 @@ TEST(CpuAffinity, CompressWithPinnedThreads) {
   plain.frameSize = 64 * 1024;
   zstdCompressFile(dir / "in.txt", dir / "plain.zst", plain);
 
-  // pinned to (up to) three allowed CPUs, gives identical output
-  auto allowed = allowedCpus();
+  // pinned to (up to) three available CPUs, gives identical output
+  auto cpus = currentAffinityCpus();
   ZstdCompressOptions pinned = plain;
-  pinned.cpus.assign(allowed.begin(),
-                     allowed.begin() + std::min<long>(3, std::ssize(allowed)));
+  pinned.cpus.assign(cpus.begin(),
+                     cpus.begin() + std::min<long>(3, std::ssize(cpus)));
   pinned.threads = static_cast<unsigned>(pinned.cpus.size());
   zstdCompressFile(dir / "in.txt", dir / "pinned.zst", pinned);
   auto read = [](const fs::path &p) {

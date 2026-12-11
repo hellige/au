@@ -16,15 +16,11 @@ std::vector<int> parseCpuList(const std::string &spec);
 /// online CPUs otherwise. Always at least 1.
 unsigned usableCpuCount();
 
-/// The CPUs this process is currently allowed to run on (e.g., as set by
-/// taskset), in increasing order. Empty if the platform can't tell us.
-std::vector<int> allowedCpus();
-
 /// Whether pinThisThreadToCpu() is supported on this platform.
 bool cpuPinningSupported();
 
 /// Pins the calling thread to a single CPU. Throws on failure, e.g. if the
-/// CPU doesn't exist or isn't in the process's allowed set.
+/// CPU doesn't exist, is offline, or isn't permitted by this process's cpuset.
 void pinThisThreadToCpu(int cpu);
 
 }

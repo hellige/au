@@ -2,9 +2,6 @@
 #include "TclapHelper.h"
 #include "ZstdSeekable.h"
 
-#include <algorithm>
-#include <unistd.h>
-
 namespace au {
 
 namespace {
@@ -87,20 +84,6 @@ int zstd(int argc, const char * const *argv) {
     if (opts.cpus.empty()) {
       std::cerr << "--cpus: empty CPU list\n";
       return 1;
-    }
-    // a thread can pin itself to any CPU in its cgroup, even outside an
-    // affinity mask set with taskset. that's surprising if someone combines
-    // the two, so insist that --cpus stays within the current mask.
-    auto allowed = allowedCpus();
-    if (!allowed.empty()) {
-      for (auto cpu : opts.cpus) {
-        if (!std::binary_search(allowed.begin(), allowed.end(), cpu)) {
-          std::cerr << "--cpus: CPU " << cpu << " isn't in this process's"
-                    << " allowed CPU set (see taskset -p " << ::getpid()
-                    << ")\n";
-          return 1;
-        }
-      }
     }
   }
   if (!threads.isSet()) {

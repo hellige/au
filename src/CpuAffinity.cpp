@@ -77,19 +77,6 @@ unsigned usableCpuCount() {
   return std::max(1u, std::thread::hardware_concurrency());
 }
 
-std::vector<int> allowedCpus() {
-  std::vector<int> result;
-#ifdef __linux__
-  cpu_set_t set;
-  CPU_ZERO(&set);
-  if (sched_getaffinity(0, sizeof(set), &set) == 0) {
-    for (int cpu = 0; cpu < CPU_SETSIZE; cpu++)
-      if (CPU_ISSET(cpu, &set)) result.push_back(cpu);
-  }
-#endif
-  return result;
-}
-
 bool cpuPinningSupported() {
 #ifdef __linux__
   return true;
@@ -108,7 +95,8 @@ void pinThisThreadToCpu(int cpu) {
   auto err = pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
   if (err != 0)
     THROW_RT("Unable to pin thread to CPU " << cpu << ": " << strerror(err)
-             << " (does it exist, and is it in this process's allowed set?)");
+             << " (does it exist, and is it permitted by this process's"
+             << " cpuset?)");
 #else
   THROW_RT("Pinning threads to CPUs (CPU " << cpu
            << ") isn't supported on this platform");
