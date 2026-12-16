@@ -84,9 +84,10 @@ TEST(AuStringIntern, ReIndex) {
 }
 
 // when a purge creates a divergence between dictionary_ size and dictInOrder_
-// size, and then idx() hits the capacity-triggered doReIndex, the nextEntry
-// variable was captured BEFORE doReIndex shrank dictInOrder_.
-// This produced an internIndex exceeding the actual vector size, leading to
+// size, and then idx() hits the capacity of dictInOrder_, the index it hands out
+// must still be a position in dictInOrder_. Growing used to be done by a
+// doReIndex, which shrank dictInOrder_ after nextEntry had been captured. That
+// produced an internIndex exceeding the actual vector size, leading to
 // out-of-bounds access on a subsequent doReIndex.
 TEST(AuStringIntern, NextEntryValidAfterPurgeTriggeredDoReIndex) {
   // clearThreshold=20 → initial reserve = floor(20 * 1.2) = 24
@@ -119,18 +120,17 @@ TEST(AuStringIntern, NextEntryValidAfterPurgeTriggeredDoReIndex) {
   }
   ASSERT_EQ(24u, dict.size());
 
-  // This intern triggers the capacity-based doReIndex inside idx().
-  // doReIndex rebuilds dictInOrder_ from dictionary_ (19 entries), shrinking it.
-  // BUG: nextEntry was captured as 24 (pre-doReIndex dictInOrder_.size()),
-  //      but the new entry is emplaced at index 19 (post-doReIndex size).
-  //      The stored internIndex (24) exceeds dictInOrder_.size() (20).
+  // This intern needs more room than was reserved. The purged entries are
+  // still numbered, so dictInOrder_ keeps all 24 of them. Rebuilding it from
+  // dictionary_ (19 entries) would shrink it, and the internIndex stored for
+  // the new entry (24) would exceed dictInOrder_.size() (20).
   auto result = si.idx("trigger_string_xx"s, AuIntern::ForceIntern);
   ASSERT_TRUE(result.has_value());
 
   // The intern index must be a valid index into dict()
   EXPECT_LT(*result, dict.size())
       << "internIndex " << *result << " >= dict size " << dict.size()
-      << ": nextEntry was stale after capacity-triggered doReIndex";
+      << ": the dictionary was renumbered or shrunk when it filled up";
 
   // The string at the returned index must be our string
   if (*result < dict.size()) {
@@ -146,6 +146,41 @@ TEST(AuStringIntern, NextEntryValidAfterPurgeTriggeredDoReIndex) {
   ASSERT_TRUE(result2.has_value());
   EXPECT_LT(*result2, dict.size());
   EXPECT_EQ("trigger_string_xx"s, dict[*result2]);
+}
+
+// idx() hands out indices that are embedded in the record being encoded, and
+// the encoder exports the dictionary in index order, so an entry's index must
+// not change while the entry is in the dictionary, however many entries get
+// added after it. Filling the space reserved up front must not renumber.
+TEST(AuStringIntern, IndicesDoNotChangeWhenTheDictionaryOutgrowsItsReservedSpace) {
+  // clearThreshold=20 → initial reserve = floor(20 * 1.2) = 24
+  AuStringIntern si(AuStringIntern::Config{1, 1, 100, 20});
+  const auto &dict = si.dict();
+
+  // Short strings are stored inside the std::string object and long ones on
+  // the heap. Growing moves them, so the lookup has to cope with both.
+  const auto name = [](size_t i) {
+    return (i % 2 ? "entry_"s : "a_longer_entry_name_"s) + std::to_string(i);
+  };
+
+  constexpr size_t Entries = 200;
+  for (size_t i = 0; i < Entries; i++) {
+    const auto idx = si.idx(name(i), AuIntern::ForceIntern);
+    ASSERT_TRUE(idx.has_value()) << name(i);
+    ASSERT_EQ(i, *idx) << "index of " << name(i);
+    for (size_t j = 0; j <= i; j++) {
+      ASSERT_EQ(name(j), dict[j])
+          << "entry " << j << " moved when " << name(i) << " was added";
+    }
+  }
+  ASSERT_EQ(Entries, dict.size());
+
+  for (size_t i = 0; i < Entries; i++) {
+    const auto idx = si.idx(name(i), AuIntern::ForceIntern);
+    ASSERT_TRUE(idx.has_value()) << name(i);
+    EXPECT_EQ(i, *idx) << "lookup of " << name(i);
+  }
+  EXPECT_EQ(Entries, dict.size()) << "looking entries up must not add any";
 }
 
 struct AuFormatterTest : public ::testing::Test {

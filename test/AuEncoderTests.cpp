@@ -257,6 +257,103 @@ TEST(AuEncoderBackref, DefaultThresholdLeavesRoomForALargeRecord) {
       << "a single record could push past the limit after the last check";
 }
 
+namespace {
+
+std::string keyName(size_t i) {
+  const auto digits = std::to_string(i);
+  return "key_" + std::string(6 - digits.size(), '0') + digits;
+}
+
+/** Encodes one record: an object of `count` distinct keys, each long enough to
+ * be interned. */
+void encodeKeys(AuEncoder &au, std::vector<char> &storage, size_t first,
+                size_t count) {
+  au.encode([&](AuWriter &w) {
+    w.startMap();
+    for (size_t i = first; i < first + count; i++) {
+      w.key(keyName(i));
+      w.value(i);
+    }
+    w.endMap();
+  }, [&](std::string_view a, std::string_view b) {
+    storage.insert(storage.end(), a.begin(), a.end());
+    storage.insert(storage.end(), b.begin(), b.end());
+    return a.size() + b.size();
+  });
+}
+
+std::string keysJson(size_t first, size_t count) {
+  std::string json = "{";
+  for (size_t i = first; i < first + count; i++) {
+    if (i > first) json += ',';
+    json += "\"" + keyName(i) + "\":" + std::to_string(i);
+  }
+  return json + "}\n";
+}
+
+/** Where two strings first differ, without printing all of both. */
+std::string firstDifference(const std::string &expected,
+                            const std::string &actual) {
+  size_t at = 0;
+  while (at < expected.size() && at < actual.size() &&
+         expected[at] == actual[at])
+    at++;
+  return "first difference at offset " + std::to_string(at) + ": expected '" +
+         expected.substr(at, 40) + "' but got '" + actual.substr(at, 40) + "'";
+}
+
+}
+
+/** The dictionary is sized for clearThreshold * 1.2 entries (1680 by default),
+ * but nothing stops a record from adding more. The indices the record being
+ * written already holds, and the ones already written to the file, must survive
+ * that. None of these schedule a re-index, so only the encoder running out of
+ * room can renumber the dictionary. */
+TEST(AuEncoderDictionary, ARecordWithMoreKeysThanTheDictionaryWasSizedForRoundTrips) {
+  for (size_t keys : {1400u, 1401u, 1679u, 1680u, 1681u, 1700u, 5000u}) {
+    AuEncoder au("", 0, 50, 0);
+    std::vector<char> storage;
+    encodeKeys(au, storage, 0, keys);
+    const auto expected = keysJson(0, keys);
+    const auto actual = decodeToJson(storage);
+    EXPECT_TRUE(expected == actual)
+        << keys << " keys: " << firstDifference(expected, actual);
+  }
+}
+
+TEST(AuEncoderDictionary, ALaterRecordThatPassesTheCapacityRoundTrips) {
+  AuEncoder au("", 0, 50, 0);
+  std::vector<char> storage;
+  encodeKeys(au, storage, 0, 1000);
+  encodeKeys(au, storage, 1000, 700);
+  const auto expected = keysJson(0, 1000) + keysJson(1000, 700);
+  const auto actual = decodeToJson(storage);
+  EXPECT_TRUE(expected == actual) << firstDifference(expected, actual);
+}
+
+/** Purging after every record drops each entry seen once from the lookup, but
+ * not from the numbered list. */
+TEST(AuEncoderDictionary, APurgeBeforeTheRecordThatPassesTheCapacityRoundTrips) {
+  AuEncoder au("", 1, 2, 0);
+  std::vector<char> storage;
+  encodeKeys(au, storage, 0, 1000);
+  encodeKeys(au, storage, 1000, 700);
+  const auto expected = keysJson(0, 1000) + keysJson(1000, 700);
+  const auto actual = decodeToJson(storage);
+  EXPECT_TRUE(expected == actual) << firstDifference(expected, actual);
+}
+
+TEST(AuEncoderDictionary, ARecordAfterAHugeOneRoundTrips) {
+  AuEncoder au("", 0, 50, 0);
+  std::vector<char> storage;
+  encodeKeys(au, storage, 0, 5000);
+  encodeKeys(au, storage, 0, 10);     // the same keys again, after a clear
+  encodeKeys(au, storage, 9000, 10);  // and new ones
+  const auto expected = keysJson(0, 5000) + keysJson(0, 10) + keysJson(9000, 10);
+  const auto actual = decodeToJson(storage);
+  EXPECT_TRUE(expected == actual) << firstDifference(expected, actual);
+}
+
 }
 
 namespace au {

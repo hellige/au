@@ -138,6 +138,25 @@ class AuStringIntern {
   const size_t tinyStringSize_;
   UsageTracker internCache_;
 
+  /** Makes room for more entries without changing any entry's index. The
+   * indices are embedded in the record being encoded and in the dictionary
+   * records already written, so renumbering here, as reIndex() does, would
+   * leave them pointing at the wrong strings.
+   *
+   * Reallocating moves the strings. A string_view into a short string, which
+   * is stored inside the std::string itself, doesn't follow it, so the lookup
+   * is rebuilt over the new storage. */
+  void growDictionary() {
+    dictInOrder_.reserve(std::max<size_t>(16, dictInOrder_.size() * 2));
+    std::unordered_map<std::string_view, InternEntry> rebuilt;
+    rebuilt.reserve(dictInOrder_.capacity());
+    // The old keys may dangle by now, so only the values can be read.
+    for (const auto &old : dictionary_) {
+      rebuilt.emplace(dictInOrder_[old.second.internIndex], old.second);
+    }
+    dictionary_ = std::move(rebuilt);
+  }
+
 public:
   struct Config {
     size_t tinyStr = 4;
@@ -168,16 +187,12 @@ public:
     }
 
     if (intern == AuIntern::ForceIntern || internCache_.shouldIntern(sv)) {
-      if (dictInOrder_.size() == dictInOrder_.capacity()) {
-        // about to resize... need to reconstruct dictionary_ since string_view
-        // might point to a SSO std::string. might as well reIndex. If we
-        // `clear` about where we are told in Config, this should very rarely
-        // happen
-        dictInOrder_.reserve(dictInOrder_.size() * 2);
-        doReIndex();
-      }
+      std::string copy(sv);
+      // If we `clear` about where we are told in Config, this should very
+      // rarely happen
+      if (dictInOrder_.size() == dictInOrder_.capacity()) growDictionary();
       auto nextEntry = dictInOrder_.size();
-      const auto &s = dictInOrder_.emplace_back(std::string(sv));
+      const auto &s = dictInOrder_.emplace_back(std::move(copy));
       dictionary_.emplace(s, InternEntry{nextEntry, 1});
       return nextEntry;
     }
