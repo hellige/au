@@ -16,6 +16,7 @@ add_executable(Test
         HelpersTest.cpp TimestampPatternTest.cpp ZstdTests.cpp
         CpuAffinityTests.cpp BinaryTest.cpp Utf8Test.cpp
         ../src/ZstdSeekable.cpp ../src/Zindex.cpp ../src/CpuAffinity.cpp)
+target_compile_options(Test PRIVATE ${AU_CXX_FLAGS})
 target_link_libraries(Test libau gtest gtest_main gmock pthread ${CXX_FS_LIB}
         ${ZLIB_LIBRARIES} re2::re2 zstd_seekable)
 au_enable_sanitizers(Test)
